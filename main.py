@@ -16,7 +16,7 @@ MODELOS = {
     "llama":    ("meta-llama/llama-3.3-70b-instruct:free",        "Núcleo LLAMA-3.3-70B"),
     "mistral":  ("mistralai/mistral-small-3.1-24b-instruct:free", "Núcleo MISTRAL-3.1-24B"),
     "qwen":     ("qwen/qwen3-4b:free",                            "Núcleo QWEN3-4B"),
-    "deepseek": ("deepseek/deepseek-r1:free",                     "Núcleo DEEPSEEK-R1"),
+    "deepseek": ("deepseek/deepseek-chat:free",                    "Núcleo DEEPSEEK-CHAT"),
 }
 
 SYSTEM_PROMPT = (
