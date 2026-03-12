@@ -13,14 +13,15 @@ AI_KEY   = os.environ['OPENROUTER_API_KEY']
 ZYSCKO_ID = 894969111011016714
 
 GEMINI_MODELOS = [
-    "google/gemini-2.0-flash-lite-001:free",
-    "google/gemini-flash-1.5-8b:free",
+    "google/gemini-2.0-flash-lite-preview-02-05:free",
+    "mistralai/mistral-7b-instruct:free",
+    "openchat/openchat-7b:free",
 ]
 MODELOS = {
     "gemini":   (GEMINI_MODELOS,                                    "GEMINI-FLASH-LITE"),
     "llama":    (["meta-llama/llama-3.3-70b-instruct:free"],        "LLAMA-3.3-70B"),
     "deepseek": (["deepseek/deepseek-chat:free"],                   "DEEPSEEK-CHAT"),
-    "mistral":  (["mistralai/mistral-small-3.1-24b-instruct:free"], "MISTRAL-3.1-24B"),
+    "mistral":  (["mistralai/mistral-7b-instruct:free"],            "MISTRAL-7B"),
 }
 SYSTEM_PROMPT = (
     "Eres Artemis Guard, una IA de seguridad avanzada. "
@@ -630,6 +631,42 @@ def parsear_json(txt: str) -> dict | None:
             except Exception: pass
     return None
 
+def plantilla_estandar_zyscko() -> dict:
+    """Plantilla local garantizada cuando toda la IA falla."""
+    return {
+        "categorias": [
+            {
+                "nombre": "INFORMACION",
+                "texto":  ["reglas", "bienvenida", "anuncios", "acerca-de-artemis"],
+                "voz":    []
+            },
+            {
+                "nombre": "SOCIAL",
+                "texto":  ["chat-general", "off-topic", "salidas"],
+                "voz":    [{"nombre": "Sala General", "limite": 0}]
+            },
+            {
+                "nombre": "GAMING",
+                "texto":  ["gaming-general", "clips"],
+                "voz":    [
+                    {"nombre": "Duos",   "limite": 2},
+                    {"nombre": "Trios",  "limite": 3},
+                    {"nombre": "Squads", "limite": 4},
+                ]
+            },
+            {
+                "nombre": "ECONOMIA",
+                "texto":  ["economia-general", "rank"],
+                "voz":    []
+            },
+        ],
+        "roles": [
+            {"nombre": "VIP",       "color": "0xf1c40f", "hoist": True},
+            {"nombre": "Miembro",   "color": "0x3498db", "hoist": False},
+            {"nombre": "Novato",    "color": "0x95a5a6", "hoist": False},
+        ]
+    }
+
 @bot.tree.command(name="configurar_total", description="IA diseña y construye el servidor completo")
 @app_commands.describe(
     plantilla="Describe tu servidor (ej: 'Clan de Valorant')",
@@ -657,20 +694,25 @@ async def configurar_total(
     progreso = await interaction.followup.send(
         "🧠 **Artemis Guard v2.5** — Diseñando el servidor con IA...", ephemeral=True)
 
-    # ── Generar estructura ────────────────────────────────────────────────────
+    # ── Generar estructura (IA con 3 intentos → plantilla local si todo falla) ──
+    modelo_usado = "plantilla-local-zyscko"
+    estructura   = None
+
     try:
         contenido, modelo_usado = llamar_ia(GEMINI_MODELOS, [
             {"role": "system", "content": "Responde SOLO con JSON válido."},
             {"role": "user",   "content": PROMPT_ESTRUCTURA.format(plantilla=plantilla)}
         ])
-    except Exception as ex:
-        await progreso.edit(content=f"❌ Error IA: `{ex}`"); return
+        estructura = parsear_json(contenido)
+    except Exception:
+        pass
 
-    estructura = parsear_json(contenido)
     if not estructura:
-        await progreso.edit(content=f"❌ JSON inválido:\n```{contenido[:300]}```"); return
-
-    await progreso.edit(content="⚙️ Construyendo estructura del servidor...")
+        estructura   = plantilla_estandar_zyscko()
+        modelo_usado = "plantilla-local-zyscko"
+        await progreso.edit(content="⚙️ IA no disponible — usando Plantilla Zyscko garantizada...")
+    else:
+        await progreso.edit(content="⚙️ Estructura IA generada. Aplicando diseño visual...")
 
     # ── Roles base ────────────────────────────────────────────────────────────
     async def make_role(nombre, color, hoist):
