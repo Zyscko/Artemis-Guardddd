@@ -12,6 +12,35 @@ from datetime import datetime
 TOKEN  = os.environ['DISCORD_TOKEN']
 AI_KEY = os.environ['OPENROUTER_API_KEY']
 
+# ── Jerarquía de poder ────────────────────────────────────────────────────────
+# Nivel 1 — Zyscko (Emmanuel): ID del creador supremo, acceso total en todo servidor
+ZYSCKO_ID = 894969111011016714
+
+def tiene_poder(interaction: discord.Interaction) -> bool:
+    """
+    Nivel 1: Zyscko (Emmanuel) — acceso en cualquier servidor.
+    Nivel 2: Dueño del servidor actual.
+    Nivel 3: Administrador o rol 'Co-Owner'.
+    """
+    user = interaction.user
+    guild = interaction.guild
+    if user.id == ZYSCKO_ID:
+        return True
+    if guild and user.id == guild.owner_id:
+        return True
+    if isinstance(user, discord.Member):
+        if user.guild_permissions.administrator:
+            return True
+        if any(r.name == "Co-Owner" for r in user.roles):
+            return True
+    return False
+
+ACCESO_DENEGADO = (
+    "❌ **Acceso Denegado.**\n"
+    "Este comando solo puede ser ejecutado por **Zyscko**, "
+    "el **Dueño del Servidor** o un **Co-Owner** autorizado."
+)
+
 # ── Cliente OpenRouter ────────────────────────────────────────────────────────
 ai_client = OpenAI(
     base_url="https://openrouter.ai/api/v1",
@@ -19,11 +48,17 @@ ai_client = OpenAI(
 )
 
 # ── Modelos disponibles ───────────────────────────────────────────────────────
+# Modelos primario y fallback para Gemini / configurar_total
+GEMINI_MODELOS = [
+    "google/gemini-2.0-flash-lite-001:free",
+    "google/gemini-flash-1.5-8b:free",
+]
+
 MODELOS = {
-    "gemini":   ("google/gemini-2.0-flash-exp:free",              "GEMINI-2.0-FLASH"),
-    "llama":    ("meta-llama/llama-3.3-70b-instruct:free",        "LLAMA-3.3-70B"),
-    "deepseek": ("deepseek/deepseek-chat:free",                   "DEEPSEEK-CHAT"),
-    "mistral":  ("mistralai/mistral-small-3.1-24b-instruct:free", "MISTRAL-3.1-24B"),
+    "gemini":   (GEMINI_MODELOS,                                  "GEMINI-2.0-FLASH-LITE"),
+    "llama":    (["meta-llama/llama-3.3-70b-instruct:free"],      "LLAMA-3.3-70B"),
+    "deepseek": (["deepseek/deepseek-chat:free"],                 "DEEPSEEK-CHAT"),
+    "mistral":  (["mistralai/mistral-small-3.1-24b-instruct:free"], "MISTRAL-3.1-24B"),
 }
 
 SYSTEM_PROMPT = (
@@ -367,25 +402,39 @@ async def on_message_edit(before: discord.Message, after: discord.Message):
 # ─────────────────────────────────────────────────────────────────────────────
 # SLASH COMMANDS DE IA
 # ─────────────────────────────────────────────────────────────────────────────
+def llamar_ia_con_fallback(modelos: list, mensajes: list) -> tuple[str, str]:
+    """Intenta cada modelo en orden; devuelve (contenido, modelo_usado)."""
+    ultimo_error = None
+    for modelo_id in modelos:
+        try:
+            resp = ai_client.chat.completions.create(
+                model=modelo_id,
+                messages=mensajes
+            )
+            return resp.choices[0].message.content, modelo_id
+        except Exception as ex:
+            ultimo_error = ex
+    raise RuntimeError(f"Todos los modelos fallaron. Último error: {ultimo_error}")
+
 async def consultar_ia(interaction: discord.Interaction, clave: str, pregunta: str):
-    modelo_id, nombre = MODELOS[clave]
+    modelos_lista, nombre = MODELOS[clave]
     await interaction.response.defer()
     try:
-        resp = ai_client.chat.completions.create(
-            model=modelo_id,
-            messages=[
+        contenido, modelo_usado = llamar_ia_con_fallback(
+            modelos_lista,
+            [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user",   "content": pregunta}
             ]
         )
-        e = discord.Embed(description=resp.choices[0].message.content, color=0x2f3136)
+        e = discord.Embed(description=contenido, color=0x2f3136)
         e.set_author(name=f"⚔️ Artemis Guard — Núcleo {nombre}")
-        e.set_footer(text=f"Consulta: {pregunta[:80]}{'…' if len(pregunta) > 80 else ''}")
+        e.set_footer(text=f"Modelo: {modelo_usado} | Consulta: {pregunta[:60]}{'…' if len(pregunta) > 60 else ''}")
         await interaction.followup.send(embed=e)
     except Exception as ex:
         await interaction.followup.send(f"**[ ERROR — Núcleo {nombre} ]**\n`{ex}`")
 
-@bot.tree.command(name="gemini",   description="Consulta al núcleo Gemini 2.0 Flash")
+@bot.tree.command(name="gemini",   description="Consulta al núcleo Gemini 2.0 Flash Lite")
 @app_commands.describe(pregunta="Tu consulta para Artemis Guard")
 async def slash_gemini(interaction: discord.Interaction, pregunta: str):
     await consultar_ia(interaction, "gemini", pregunta)
@@ -510,11 +559,8 @@ async def crear_vc_si_no_existe(guild: discord.Guild, nombre_display: str,
 )
 @app_commands.describe(plantilla="Describe tu servidor (ej: 'Clan de Valorant', 'Comunidad de Trading')")
 async def configurar_total(interaction: discord.Interaction, plantilla: str):
-    # Solo el dueño del servidor
-    if interaction.user.id != interaction.guild.owner_id:
-        await interaction.response.send_message(
-            "⚠️ Solo el **dueño del servidor** puede ejecutar este comando.", ephemeral=True
-        )
+    if not tiene_poder(interaction):
+        await interaction.response.send_message(ACCESO_DENEGADO, ephemeral=True)
         return
 
     await interaction.response.defer(ephemeral=True)
@@ -526,17 +572,16 @@ async def configurar_total(interaction: discord.Interaction, plantilla: str):
         "🧠 **Artemis Guard v2.5** — Consultando IA para diseñar el servidor...", ephemeral=True
     )
 
-    # ── 1. Generar estructura con IA ─────────────────────────────────────────
+    # ── 1. Generar estructura con IA (con fallback automático) ───────────────
     try:
         prompt = PROMPT_ESTRUCTURA.format(plantilla=plantilla)
-        resp_ia = ai_client.chat.completions.create(
-            model="google/gemini-2.0-flash-exp:free",
-            messages=[
+        contenido, modelo_usado = llamar_ia_con_fallback(
+            GEMINI_MODELOS,
+            [
                 {"role": "system", "content": "Respondes SOLO con JSON válido sin texto adicional."},
                 {"role": "user",   "content": prompt}
             ]
         )
-        contenido = resp_ia.choices[0].message.content
     except Exception as ex:
         await progreso.edit(content=f"❌ Error al consultar la IA: `{ex}`")
         return
@@ -706,12 +751,30 @@ async def configurar_total(interaction: discord.Interaction, plantilla: str):
         await canal_reglas_obj.send(embed=embed_reglas, view=VerificacionView())
         creados.append("📋 Embed de reglas + botón de verificación")
 
-    # ── 8. Notificar al Owner ─────────────────────────────────────────────────
+    # ── 8. Notificar al Owner del bot y a Zyscko ─────────────────────────────
     await notificar_owner(
         guild,
         "Configuración completada",
         f"Plantilla: **{plantilla}**\nElementos creados: **{len(creados)}**"
     )
+
+    # DM directo a Zyscko con detalle del uso del comando
+    try:
+        zyscko = await bot.fetch_user(ZYSCKO_ID)
+        embed_dm = discord.Embed(
+            title="⚔️ /configurar_total — Comando usado",
+            color=0x00aaff,
+            timestamp=datetime.utcnow()
+        )
+        embed_dm.add_field(name="Servidor",   value=f"{guild.name} (`{guild.id}`)",                        inline=False)
+        embed_dm.add_field(name="Ejecutado por", value=f"{interaction.user} (`{interaction.user.id}`)",    inline=False)
+        embed_dm.add_field(name="Plantilla",  value=plantilla,                                             inline=False)
+        embed_dm.add_field(name="Elementos",  value=str(len(creados)),                                     inline=True)
+        embed_dm.add_field(name="Modelo IA",  value=modelo_usado,                                          inline=True)
+        embed_dm.set_footer(text="Artemis Guard v2.5")
+        await zyscko.send(embed=embed_dm)
+    except Exception:
+        pass
 
     # ── 9. Resumen final ──────────────────────────────────────────────────────
     registrar_evento("configurar_total", f"Plantilla: {plantilla} | Creados: {len(creados)}")
