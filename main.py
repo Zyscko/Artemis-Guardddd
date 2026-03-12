@@ -30,7 +30,6 @@ SYSTEM_PROMPT = (
     "Respondes con precisión y sin rodeos."
 )
 
-# Lista negra local (IDs de usuarios raiders/estafadores conocidos)
 LISTA_NEGRA: set[int] = set()
 
 # ── Base de datos ─────────────────────────────────────────────────────────────
@@ -47,6 +46,14 @@ def init_db():
             motivo      TEXT NOT NULL,
             moderador   INTEGER NOT NULL,
             fecha       TEXT NOT NULL
+        )
+    """)
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS eventos (
+            id       INTEGER PRIMARY KEY AUTOINCREMENT,
+            tipo     TEXT NOT NULL,
+            detalle  TEXT NOT NULL,
+            fecha    TEXT NOT NULL
         )
     """)
     con.commit()
@@ -70,6 +77,16 @@ def obtener_sanciones(id_usuario: int) -> list:
     con.close()
     return rows
 
+def registrar_evento(tipo: str, detalle: str):
+    con = sqlite3.connect(DB_PATH)
+    cur = con.cursor()
+    cur.execute(
+        "INSERT INTO eventos (tipo, detalle, fecha) VALUES (?, ?, ?)",
+        (tipo, detalle, datetime.utcnow().isoformat())
+    )
+    con.commit()
+    con.close()
+
 # ── Bot ───────────────────────────────────────────────────────────────────────
 intents = discord.Intents.default()
 intents.message_content = True
@@ -78,14 +95,62 @@ intents.guilds          = True
 
 bot = commands.Bot(command_prefix="!", intents=intents)
 
-# ── Utilidades de canal ───────────────────────────────────────────────────────
+# ── Utilidades ────────────────────────────────────────────────────────────────
 def get_channel_by_name(guild: discord.Guild, name: str) -> discord.TextChannel | None:
     return discord.utils.get(guild.text_channels, name=name)
+
+def get_role_by_name(guild: discord.Guild, name: str) -> discord.Role | None:
+    return discord.utils.get(guild.roles, name=name)
+
+# ── Vista persistente: Botón Aceptar Reglas ───────────────────────────────────
+class VerificacionView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(
+        label="✅ Aceptar Reglas",
+        style=discord.ButtonStyle.success,
+        custom_id="artemis:aceptar_reglas"
+    )
+    async def aceptar_reglas(self, interaction: discord.Interaction, button: discord.ui.Button):
+        guild  = interaction.guild
+        member = interaction.user
+
+        rol_verificado = get_role_by_name(guild, "Verificado")
+        if not rol_verificado:
+            await interaction.response.send_message(
+                "⚠️ El rol `Verificado` no existe. Ejecuta `/setup_comunidad` primero.",
+                ephemeral=True
+            )
+            return
+
+        if rol_verificado in member.roles:
+            await interaction.response.send_message(
+                "Ya tienes el acceso concedido. Bienvenido de nuevo al sistema.",
+                ephemeral=True
+            )
+            return
+
+        try:
+            await member.add_roles(rol_verificado, reason="[Artemis Guard] Aceptó las reglas.")
+            registrar_evento("verificacion", f"Usuario {member.id} verificado en {guild.id}")
+            await interaction.response.send_message(
+                f"**Acceso concedido, {member.display_name}.**\n"
+                "Has aceptado las leyes del Reino Digital. "
+                "Mantén el orden y gozarás de todos los privilegios del servidor.",
+                ephemeral=True
+            )
+        except discord.Forbidden:
+            await interaction.response.send_message(
+                "No tengo permisos para asignarte el rol. Contacta a un administrador.",
+                ephemeral=True
+            )
 
 # ── on_ready ──────────────────────────────────────────────────────────────────
 @bot.event
 async def on_ready():
     init_db()
+    bot.add_view(VerificacionView())
     await bot.tree.sync()
     await bot.change_presence(
         activity=discord.Activity(type=discord.ActivityType.watching, name="el Reino Digital")
@@ -93,42 +158,196 @@ async def on_ready():
     print("⚔️  Artemis Guard conectada. El sistema es la ley.")
     print(f"Slash commands sincronizados | Guilds: {len(bot.guilds)}")
 
-# ── /setup ────────────────────────────────────────────────────────────────────
+# ── on_guild_join: Notificación al Owner ──────────────────────────────────────
+@bot.event
+async def on_guild_join(guild: discord.Guild):
+    registrar_evento("guild_join", f"Nuevo servidor: {guild.id} — {guild.name}")
+
+    canal_principal = (
+        guild.system_channel
+        or next((c for c in guild.text_channels if c.permissions_for(guild.me).create_instant_invite), None)
+    )
+
+    invitacion = None
+    if canal_principal:
+        try:
+            invitacion = await canal_principal.create_invite(max_age=86400, max_uses=0, reason="Artemis Guard — notificación al Owner")
+        except discord.Forbidden:
+            invitacion = None
+
+    owner = await bot.fetch_user(bot.application.owner.id)
+    if owner:
+        embed = discord.Embed(
+            title="⚔️ Expansión del Reino Digital",
+            description=f"Artemis Guard ha ingresado a un nuevo servidor.",
+            color=0x00aaff,
+            timestamp=datetime.utcnow()
+        )
+        embed.add_field(name="Servidor",   value=guild.name,                    inline=True)
+        embed.add_field(name="ID",         value=str(guild.id),                 inline=True)
+        embed.add_field(name="Miembros",   value=str(guild.member_count),       inline=True)
+        embed.add_field(name="Propietario",value=str(guild.owner),              inline=True)
+        if invitacion:
+            embed.add_field(name="Enlace de acceso", value=invitacion.url, inline=False)
+        embed.set_thumbnail(url=guild.icon.url if guild.icon else discord.Embed.Empty)
+        try:
+            await owner.send(embed=embed)
+        except discord.Forbidden:
+            pass
+
+# ── /setup_comunidad ──────────────────────────────────────────────────────────
+@bot.tree.command(name="setup_comunidad", description="Construye la estructura completa del Reino Digital")
+@app_commands.checks.has_permissions(administrator=True)
+async def setup_comunidad(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    guild   = interaction.guild
+    yo      = guild.me
+    creados = []
+
+    # ── Roles ─────────────────────────────────────────────────────────────────
+    roles_config = [
+        ("Staff",      0xe74c3c, True),
+        ("Verificado", 0x2ecc71, False),
+        ("Usuario",    0x95a5a6, False),
+    ]
+    roles_creados = {}
+    for nombre, color, hoist in roles_config:
+        rol = get_role_by_name(guild, nombre)
+        if not rol:
+            rol = await guild.create_role(name=nombre, color=discord.Color(color), hoist=hoist)
+            creados.append(f"Rol `{nombre}`")
+        roles_creados[nombre] = rol
+
+    rol_verificado = roles_creados["Verificado"]
+    rol_staff      = roles_creados["Staff"]
+
+    # Permisos base: solo Verificado ve los canales públicos
+    ow_publico = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        rol_verificado:     discord.PermissionOverwrite(view_channel=True),
+        yo:                 discord.PermissionOverwrite(view_channel=True, send_messages=True),
+    }
+    ow_staff = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        rol_staff:          discord.PermissionOverwrite(view_channel=True, send_messages=True),
+        yo:                 discord.PermissionOverwrite(view_channel=True, send_messages=True),
+    }
+    ow_reglas = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=True, send_messages=False),
+        rol_verificado:     discord.PermissionOverwrite(view_channel=True, send_messages=False),
+        yo:                 discord.PermissionOverwrite(view_channel=True, send_messages=True),
+    }
+
+    # ── Categoría: INFORMACIÓN ────────────────────────────────────────────────
+    cat_info = discord.utils.get(guild.categories, name="INFORMACIÓN")
+    if not cat_info:
+        cat_info = await guild.create_category("INFORMACIÓN")
+        creados.append("Categoría `INFORMACIÓN`")
+
+    for nombre_canal, ow in [("reglas", ow_reglas), ("bienvenida", ow_publico), ("anuncios", ow_reglas)]:
+        if not get_channel_by_name(guild, nombre_canal):
+            await guild.create_text_channel(nombre_canal, category=cat_info, overwrites=ow)
+            creados.append(f"#{nombre_canal}")
+
+    # ── Categoría: SOCIAL ─────────────────────────────────────────────────────
+    cat_social = discord.utils.get(guild.categories, name="SOCIAL")
+    if not cat_social:
+        cat_social = await guild.create_category("SOCIAL", overwrites=ow_publico)
+        creados.append("Categoría `SOCIAL`")
+
+    for nombre_canal in ["chat-general", "memes", "salidas"]:
+        if not get_channel_by_name(guild, nombre_canal):
+            await guild.create_text_channel(nombre_canal, category=cat_social, overwrites=ow_publico)
+            creados.append(f"#{nombre_canal}")
+
+    # ── Categoría: GAMING ─────────────────────────────────────────────────────
+    cat_gaming = discord.utils.get(guild.categories, name="GAMING")
+    if not cat_gaming:
+        cat_gaming = await guild.create_category("GAMING", overwrites=ow_publico)
+        creados.append("Categoría `GAMING`")
+
+    if not get_channel_by_name(guild, "gaming-general"):
+        await guild.create_text_channel("gaming-general", category=cat_gaming, overwrites=ow_publico)
+        creados.append("#gaming-general")
+
+    canales_voz = [("🎮 Dúos", 2), ("🎮 Tríos", 3), ("🎮 Squads", 4)]
+    for nombre_voz, limite in canales_voz:
+        if not discord.utils.get(guild.voice_channels, name=nombre_voz):
+            await guild.create_voice_channel(
+                nombre_voz, category=cat_gaming,
+                user_limit=limite, overwrites=ow_publico
+            )
+            creados.append(f"🔊 {nombre_voz} (límite: {limite})")
+
+    # ── Categoría: STAFF (privada) ────────────────────────────────────────────
+    cat_staff = discord.utils.get(guild.categories, name="STAFF")
+    if not cat_staff:
+        cat_staff = await guild.create_category("STAFF", overwrites=ow_staff)
+        creados.append("Categoría `STAFF` (privada)")
+
+    for nombre_canal in ["staff-seguridad", "logs-artemis"]:
+        if not get_channel_by_name(guild, nombre_canal):
+            await guild.create_text_channel(nombre_canal, category=cat_staff, overwrites=ow_staff)
+            creados.append(f"#{nombre_canal}")
+
+    # ── Embed de reglas con botón ─────────────────────────────────────────────
+    canal_reglas = get_channel_by_name(guild, "reglas")
+    if canal_reglas:
+        embed_reglas = discord.Embed(
+            title="⚔️ Leyes del Reino Digital",
+            description=(
+                "El acceso a este servidor implica la aceptación irrevocable de las siguientes normas:\n\n"
+                "**1.** Respeto absoluto entre todos los integrantes.\n"
+                "**2.** Prohibido el spam, publicidad no autorizada y flood.\n"
+                "**3.** Prohibido el contenido NSFW fuera de los canales designados.\n"
+                "**4.** Las decisiones del Staff son definitivas.\n"
+                "**5.** El uso de exploits, raids o cualquier forma de sabotaje resulta en ban inmediato.\n\n"
+                "Presiona el botón para confirmar que has leído y aceptas las leyes."
+            ),
+            color=0x2f3136,
+            timestamp=datetime.utcnow()
+        )
+        embed_reglas.set_footer(text="Artemis Guard — Sistema de Verificación")
+        await canal_reglas.send(embed=embed_reglas, view=VerificacionView())
+        creados.append("📋 Embed de reglas con botón de verificación")
+
+    # ── Respuesta final ───────────────────────────────────────────────────────
+    resumen = "\n".join(f"• {c}" for c in creados) if creados else "Todo ya estaba configurado."
+    embed_res = discord.Embed(
+        title="⚔️ Comunidad desplegada",
+        description=resumen,
+        color=0x2f3136,
+        timestamp=datetime.utcnow()
+    )
+    embed_res.set_footer(text="El Reino Digital está operativo.")
+    await interaction.followup.send(embed=embed_res, ephemeral=True)
+
+# ── /setup (legacy: solo canales básicos de seguridad) ───────────────────────
 @bot.tree.command(name="setup", description="Crea los canales esenciales de Artemis Guard")
 @app_commands.checks.has_permissions(administrator=True)
 async def setup(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
-    guild = interaction.guild
+    guild   = interaction.guild
     created = []
 
-    canales_publicos = ["bienvenida", "salidas", "logs-artemis"]
-    for nombre in canales_publicos:
+    for nombre in ["bienvenida", "salidas", "logs-artemis"]:
         if not get_channel_by_name(guild, nombre):
             await guild.create_text_channel(nombre)
             created.append(nombre)
 
     if not get_channel_by_name(guild, "staff-seguridad"):
-        overwrites = {
+        ow = {
             guild.default_role: discord.PermissionOverwrite(view_channel=False),
             guild.me:           discord.PermissionOverwrite(view_channel=True, send_messages=True),
         }
         for role in guild.roles:
             if role.permissions.manage_guild:
-                overwrites[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
-
-        await guild.create_text_channel("staff-seguridad", overwrites=overwrites)
+                ow[role] = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+        await guild.create_text_channel("staff-seguridad", overwrites=ow)
         created.append("staff-seguridad (privado)")
 
-    if created:
-        resultado = "**Canales creados:**\n" + "\n".join(f"• `#{c}`" for c in created)
-    else:
-        resultado = "Todos los canales ya existían. No se realizaron cambios."
-
-    embed = discord.Embed(
-        title="⚔️ Setup Artemis Guard completado",
-        description=resultado,
-        color=0x2f3136
-    )
+    resultado = ("**Canales creados:**\n" + "\n".join(f"• `#{c}`" for c in created)) if created else "Todos los canales ya existían."
+    embed = discord.Embed(title="⚔️ Setup completado", description=resultado, color=0x2f3136)
     embed.set_footer(text="Sistema operativo.")
     await interaction.followup.send(embed=embed, ephemeral=True)
 
@@ -137,51 +356,45 @@ async def setup(interaction: discord.Interaction):
 async def on_member_join(member: discord.Member):
     guild = member.guild
 
-    # Auto-mod: verificar lista negra
     if member.id in LISTA_NEGRA:
         try:
-            await member.ban(reason="[Artemis Guard] Usuario en lista negra de raiders/estafadores.")
+            await member.ban(reason="[Artemis Guard] Usuario en lista negra.")
             canal_logs = get_channel_by_name(guild, "logs-artemis")
             if canal_logs:
                 embed = discord.Embed(
                     title="🚫 BAN AUTOMÁTICO — Lista Negra",
                     description=f"{member.mention} (`{member.id}`) fue baneado al intentar unirse.",
-                    color=0xff0000,
-                    timestamp=datetime.utcnow()
+                    color=0xff0000, timestamp=datetime.utcnow()
                 )
                 await canal_logs.send(embed=embed)
         except discord.Forbidden:
             pass
         return
 
-    # Alertas de riesgo: verificar sanciones en BD
     sanciones = obtener_sanciones(member.id)
     canal_staff = get_channel_by_name(guild, "staff-seguridad")
     if sanciones and canal_staff:
-        lista = "\n".join(f"• **{s[0]}** — {s[1]} _(_{s[2][:10]}_)_" for s in sanciones)
+        lista = "\n".join(f"• **{s[0]}** — {s[1]} ({s[2][:10]})" for s in sanciones)
         embed = discord.Embed(
             title="⚠️ ALERTA DE RIESGO — Integrante con sanciones",
             description=(
                 f"{member.mention} (`{member.id}`) acaba de unirse y tiene "
-                f"**{len(sanciones)} sanción(es)** registrada(s):\n\n{lista}"
+                f"**{len(sanciones)} sanción(es)**:\n\n{lista}"
             ),
-            color=0xff8c00,
-            timestamp=datetime.utcnow()
+            color=0xff8c00, timestamp=datetime.utcnow()
         )
         embed.set_thumbnail(url=member.display_avatar.url)
         await canal_staff.send(embed=embed)
 
-    # Mensaje de bienvenida
     canal_bienvenida = get_channel_by_name(guild, "bienvenida")
     if canal_bienvenida:
         embed = discord.Embed(
-            title="Acceso concedido",
+            title="Acceso en proceso de verificación",
             description=(
                 f"**{member.mention}** ha ingresado al sistema.\n"
-                f"Bienvenido a **{guild.name}**. Acata las normas. El orden garantiza la seguridad."
+                f"Dirígete a `#reglas` y acepta las leyes del Reino Digital para obtener acceso completo."
             ),
-            color=0x00aaff,
-            timestamp=datetime.utcnow()
+            color=0x00aaff, timestamp=datetime.utcnow()
         )
         embed.set_thumbnail(url=member.display_avatar.url)
         embed.set_footer(text=f"Integrante #{guild.member_count}")
@@ -194,8 +407,7 @@ async def on_member_remove(member: discord.Member):
         embed = discord.Embed(
             title="Acceso revocado",
             description=f"**{member.name}** (`{member.id}`) ha abandonado el servidor.",
-            color=0x808080,
-            timestamp=datetime.utcnow()
+            color=0x808080, timestamp=datetime.utcnow()
         )
         embed.set_thumbnail(url=member.display_avatar.url)
         await canal_salidas.send(embed=embed)
@@ -203,37 +415,29 @@ async def on_member_remove(member: discord.Member):
 # ── Sistema de logs ───────────────────────────────────────────────────────────
 @bot.event
 async def on_message_delete(message: discord.Message):
-    if message.author.bot:
+    if message.author.bot or not message.guild:
         return
     canal_logs = get_channel_by_name(message.guild, "logs-artemis")
     if not canal_logs:
         return
-    embed = discord.Embed(
-        title="🗑️ Mensaje eliminado",
-        color=0xff4444,
-        timestamp=datetime.utcnow()
-    )
-    embed.add_field(name="Autor", value=f"{message.author.mention} (`{message.author.id}`)", inline=True)
-    embed.add_field(name="Canal", value=message.channel.mention, inline=True)
-    embed.add_field(name="Contenido", value=message.content[:1024] or "_vacío_", inline=False)
+    embed = discord.Embed(title="🗑️ Mensaje eliminado", color=0xff4444, timestamp=datetime.utcnow())
+    embed.add_field(name="Autor",    value=f"{message.author.mention} (`{message.author.id}`)", inline=True)
+    embed.add_field(name="Canal",    value=message.channel.mention,                             inline=True)
+    embed.add_field(name="Contenido", value=message.content[:1024] or "_vacío_",               inline=False)
     await canal_logs.send(embed=embed)
 
 @bot.event
 async def on_message_edit(before: discord.Message, after: discord.Message):
-    if before.author.bot or before.content == after.content:
+    if before.author.bot or before.content == after.content or not before.guild:
         return
     canal_logs = get_channel_by_name(before.guild, "logs-artemis")
     if not canal_logs:
         return
-    embed = discord.Embed(
-        title="✏️ Mensaje editado",
-        color=0xffaa00,
-        timestamp=datetime.utcnow()
-    )
-    embed.add_field(name="Autor", value=f"{before.author.mention} (`{before.author.id}`)", inline=True)
-    embed.add_field(name="Canal", value=before.channel.mention, inline=True)
-    embed.add_field(name="Antes", value=before.content[:512] or "_vacío_", inline=False)
-    embed.add_field(name="Después", value=after.content[:512] or "_vacío_", inline=False)
+    embed = discord.Embed(title="✏️ Mensaje editado", color=0xffaa00, timestamp=datetime.utcnow())
+    embed.add_field(name="Autor",   value=f"{before.author.mention} (`{before.author.id}`)", inline=True)
+    embed.add_field(name="Canal",   value=before.channel.mention,                            inline=True)
+    embed.add_field(name="Antes",   value=before.content[:512] or "_vacío_",                inline=False)
+    embed.add_field(name="Después", value=after.content[:512] or "_vacío_",                 inline=False)
     await canal_logs.send(embed=embed)
 
 # ── Función genérica de consulta IA ──────────────────────────────────────────
@@ -249,17 +453,12 @@ async def consultar_ia(interaction: discord.Interaction, clave: str, pregunta: s
             ]
         )
         respuesta = response.choices[0].message.content
-        embed = discord.Embed(
-            description=respuesta,
-            color=0x2f3136
-        )
+        embed = discord.Embed(description=respuesta, color=0x2f3136)
         embed.set_author(name=f"⚔️ Artemis Guard — Núcleo {nombre}")
         embed.set_footer(text=f"Consulta: {pregunta[:80]}{'…' if len(pregunta) > 80 else ''}")
         await interaction.followup.send(embed=embed)
     except Exception as e:
-        await interaction.followup.send(
-            f"**[ ERROR — Núcleo {nombre} ]**\nFallo en la conexión: `{e}`"
-        )
+        await interaction.followup.send(f"**[ ERROR — Núcleo {nombre} ]**\nFallo en la conexión: `{e}`")
 
 # ── Slash commands de IA ──────────────────────────────────────────────────────
 @bot.tree.command(name="gemini", description="Consulta al núcleo Gemini 2.0 Flash")
