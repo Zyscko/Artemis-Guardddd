@@ -1,0 +1,35 @@
+Artemis Guard es un proyecto conjunto entre Emmanuel (Zyscko) y su IA. Actualiza main.py con este nivel de detalle extremo:
+
+Módulo 'Zyscko Troll' (Poder Absoluto):
+
+Implementa /troll [usuario] [tipo]. Añade estos tipos extra sacados de las funciones más oscuras de la red:
+
+infinite-typing: El bot se queda 'Escribiendo...' en los DMs del usuario por siempre, sin mandarle nada, solo para ponerlo nervioso.
+
+reverse-card: Cada vez que el usuario use un comando, el bot le responde: '¿Y por qué no lo haces tú? No soy tu esclava.' y cancela la acción.
+
+fake-ban: El bot le manda un mensaje al usuario diciendo que ha sido baneado permanentemente por 'Ser demasiado feo', pero es mentira.
+
+channel-hide: El bot le quita los permisos al usuario para ver el chat general durante 30 segundos cada vez que diga una palabra prohibida.
+
+Protocolo Espejo: Si el usuario trolleado intenta borrar sus quejas, el bot las reenvía con: 'No borres tus pecados, [usuario], yo lo veo todo.'
+
+Comandos de Acción Infinitos (Inyección de Datos):
+
+Crea una lista masiva de acciones: [kiss, hug, slap, kill, bite, punch, dance, highfive, pat, poke, cuddle, stare, lick, cry, laugh, sleep, wave, smile, blush, shrug].
+
+Crea un solo comando dinámico que maneje todas estas acciones con un mensaje aleatorio y un GIF de anime correspondiente para cada una.
+
+Sistema de Logs Estilo 'Ojo de Dios':
+
+Configura el canal 🔍 | 𝗅𝗈𝗀𝗌-𝖺𝗋𝗍𝖾𝗆𝗂𝗌 para que sea un flujo constante de información. Si alguien cambia su apodo a algo estúpido, Artemis debe loguearlo con un comentario sarcástico.
+
+El Toque Maestro (Iniciativa de la IA):
+
+Auto-Moderación Inteligente: Si alguien insulta a Zyscko, el bot debe mandarlo a mutear 1 minuto automáticamente sin que nadie se lo pida.
+
+Economía de Prestigio: Añade un comando /donar para que los usuarios puedan darle su dinero del bot a Zyscko (Emmanuel) para ganar el rol 'Lamebotas'.
+
+Optimización de Estabilidad:
+
+Modelo: google/gemini-2.0-flash-lite-preview-02-05:free. Si da 404, salta a la plantilla local de Zyscko sin errores."
